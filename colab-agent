@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Control the temporary Colab Ollama runtime and local bridge."""
+import json
+import pathlib
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import urllib.request
+
+ROOT = pathlib.Path(__file__).resolve().parent
+STATE = pathlib.Path.home()/'.local/state/gcolab-agent'
+MODEL = 'eriktonon/deepseek-v4.1-flash-1017:9b'
+SESSION = 'gcolab-agent'
+
+def run(args, **kwargs):
+    return subprocess.run(args, check=True, text=True, **kwargs)
+
+def healthy():
+    try:
+        with urllib.request.urlopen('http://127.0.0.1:11436/v1/models', timeout=8) as response:
+            return any(x.get('id') == MODEL for x in json.load(response).get('data', []))
+    except Exception:
+        return False
+
+def status():
+    run(['colab', 'sessions'])
+    print('Model listing:', 'available (generation not checked)' if healthy() else 'unavailable')
+
+def start():
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if healthy():
+        print('Model listing available; generation is not checked')
+        return
+    sessions = run(['colab', 'sessions'], capture_output=True).stdout
+    if f'[{SESSION}]' in sessions:
+        raise RuntimeError('Session exists but the model connection is unavailable. Run stop, then start, to rebuild it.')
+    print('Creating T4 runtime; downloads can take several minutes.', flush=True)
+    run(['colab','new','-s',SESSION,'--gpu','T4'])
+    token = secrets.token_urlsafe(32)
+    source = 'TOKEN='+repr(token)+'\nPROXY_SOURCE='+repr((ROOT/'remote_proxy.py').read_text())+'\n'+(ROOT/'remote_bootstrap.py').read_text()
+    bootstrap = STATE/'bootstrap.py'
+    bootstrap.write_text(source)
+    bootstrap.chmod(0o600)
+    try:
+        proc = subprocess.Popen(['colab','exec','-s',SESSION,'-f',str(bootstrap),'--timeout','0'], stdout=subprocess.PIPE, text=True, bufsize=1)
+        tunnel_url = None
+        for line in proc.stdout:
+            match = re.search(r'GCOLAB_TUNNEL_URL=(https://[a-z0-9-]+\.trycloudflare\.com)', line)
+            if match:
+                tunnel_url = match.group(1)
+            elif line.startswith(('Loading and warming', 'Model loaded.')):
+                print(line.strip(), flush=True)
+        if proc.wait() != 0:
+            raise RuntimeError('Colab bootstrap failed; run stop before retrying.')
+    finally:
+        bootstrap.unlink(missing_ok=True)
+    if not tunnel_url:
+        raise RuntimeError('Could not find tunnel URL in Colab output')
+    connection = STATE/'connection.json'
+    connection.write_text(json.dumps({'url':tunnel_url,'token':token}))
+    connection.chmod(0o600)
+    subprocess.run(['systemctl','--user','stop','gcolab-agent-proxy.service'], check=False, stderr=subprocess.DEVNULL)
+    run(['systemd-run','--user','--unit=gcolab-agent-proxy','--collect','--property=Restart=on-failure','/usr/bin/python3',str(ROOT/'local_proxy.py')])
+    import time
+    print('Waiting for the tunnel DNS and model endpoint...', flush=True)
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        if healthy():
+            print('Ready: select the Colab Ollama model in OpenCode/T3.')
+            return
+        time.sleep(2)
+    raise RuntimeError('Tunnel started but model endpoint did not become healthy.')
+
+def stop():
+    subprocess.run(['systemctl','--user','stop','gcolab-agent-proxy.service'], check=False)
+    run(['colab','stop','-s',SESSION])
+    (STATE/'connection.json').unlink(missing_ok=True)
+    print('Stopped runtime and removed local tunnel credentials.')
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in ('start','status','stop','doctor'):
+        print('Usage: ./colab-agent {start|status|stop|doctor}')
+        return 2
+    try:
+        if sys.argv[1] == 'start': start()
+        elif sys.argv[1] == 'stop': stop()
+        elif sys.argv[1] == 'status': status()
+        else:
+            for c in ('colab','opencode','ssh','systemctl','systemd-run'):
+                print(c + ': ' + (shutil.which(c) or 'missing'))
+            run(['colab','usage'])
+            status()
+        return 0
+    except (RuntimeError, subprocess.CalledProcessError) as exc:
+        print('Error:', exc, file=sys.stderr)
+        return 1
+
+if __name__ == '__main__':
+    sys.exit(main())

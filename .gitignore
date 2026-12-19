@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.log
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+connection.json
+bootstrap.py
+.venv/
