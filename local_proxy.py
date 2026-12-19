@@ -13,6 +13,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
     def forward(self):
+        headers_sent = False
         try:
             data = json.loads(STATE.read_text())
             url = urllib.parse.urlsplit(data['url'])
@@ -31,6 +32,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if response.getheader(header):
                     self.send_header(header, response.getheader(header))
             self.end_headers()
+            headers_sent = True
             while True:
                 chunk = response.read1(65536)
                 if not chunk:
@@ -39,6 +41,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.wfile.flush()
             conn.close()
         except (OSError, ValueError, KeyError, http.client.HTTPException):
+            if not headers_sent:
+                try:
+                    self.send_error(502, 'Colab tunnel unavailable; check colab-agent status')
+                except OSError:
+                    pass
             self.close_connection = True
     do_GET = forward
     do_POST = forward

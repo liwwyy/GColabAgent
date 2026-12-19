@@ -2,11 +2,20 @@
 
 Runs OpenCode locally and connects it to Ollama on a Colab T4 GPU through an authenticated Cloudflare Quick Tunnel. T3 Code's OpenCode provider lists the model as **DeepSeek 9B (Colab)**.
 
+Run `./colab-agent install` once to install the user service and add `colab-agent` to `~/.local/bin` (which should be on your PATH). The service is not enabled at login and only starts when requested:
+
 ```sh
-./colab-agent status
-./colab-agent start
-./colab-agent stop
+colab-agent start   # starts in the background
+colab-agent status  # shows startup progress and connection status
+colab-agent logs    # shows recent service logs
+colab-agent stop    # stops the service and the Colab runtime
 ```
+
+The user service uses the signed-in user's Colab credentials and continues running after the terminal closes while the user session remains active. It does not automatically recreate a runtime after a failure or reboot. `stop` contacts Colab to release the runtime; if that fails, retry it when connectivity is restored.
+
+The desktop tray monitor shows whether the bridge is online, unavailable, starting, stopping, or stopped. It checks the model-list endpoint every 15 seconds and sends desktop notifications when the connection goes down or recovers, or when the instance stops. Two consecutive failed checks are required before an existing connection is reported down. This checks endpoint availability, not whether a model response can be generated.
+
+Install and start the tray monitor with `./colab-agent tray-install`; it starts automatically in future graphical sessions. It requires GTK 3, Python GObject, Ayatana AppIndicator, `notify-send`, and a desktop tray implementing StatusNotifierItem. Remove it with `./colab-agent tray-uninstall`.
 
 Select OpenCode and **DeepSeek 9B (Colab)** when starting a T3 Code thread. OpenCode runs locally and can use local files and commands according to the permissions granted in T3. Prompts, relevant file contents, and tool outputs travel via Cloudflare to Colab.
 
